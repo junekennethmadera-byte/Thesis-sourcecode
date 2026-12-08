@@ -1315,6 +1315,12 @@
       color: var(--accent-strong);
     }
 
+    .google-login-btn {
+      width: 100%;
+      border: 1px solid var(--line);
+      background: #fff;
+    }
+
     .tool-grid,
     .role-grid {
       display: grid;

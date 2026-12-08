@@ -3,6 +3,8 @@ CREATE TABLE IF NOT EXISTS users (
   username VARCHAR(80) NOT NULL UNIQUE,
   password_hash TEXT NOT NULL,
   name VARCHAR(160) NOT NULL,
+  email VARCHAR(320),
+  firebase_uid VARCHAR(128),
   role VARCHAR(32) NOT NULL CHECK (role IN ('admin', 'faculty', 'student_researcher')),
   is_active BOOLEAN NOT NULL DEFAULT TRUE,
   account_status VARCHAR(20) NOT NULL DEFAULT 'approved' CHECK (account_status IN ('pending', 'approved', 'rejected')),
@@ -170,6 +172,10 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status VARCHAR(20) NOT NULL D
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_secret TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_pending_secret TEXT;
 ALTER TABLE users ADD COLUMN IF NOT EXISTS mfa_enabled BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(320);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS firebase_uid VARCHAR(128);
+CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users (LOWER(email)) WHERE email IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS users_firebase_uid_unique ON users (firebase_uid) WHERE firebase_uid IS NOT NULL;
 ALTER TABLE manuscripts ADD COLUMN IF NOT EXISTS reviewer_id BIGINT REFERENCES users(id);
 ALTER TABLE manuscripts ADD COLUMN IF NOT EXISTS file_sha256 CHAR(64);
 ALTER TABLE manuscripts ADD COLUMN IF NOT EXISTS file_size INTEGER;

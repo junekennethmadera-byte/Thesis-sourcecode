@@ -71,6 +71,7 @@
     const setupMfa = document.getElementById('setupMfa');
     const mfaStatus = document.getElementById('mfaStatus');
     const loginForm = document.getElementById('loginForm');
+    const googleLoginButton = document.getElementById('googleLoginButton');
     const loginStatus = document.getElementById('loginStatus');
     const openRegister = document.getElementById('openRegister');
     const closeRegister = document.getElementById('closeRegister');
@@ -184,6 +185,56 @@
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(payload.error || 'The server request failed.');
       return payload;
+    }
+
+    let firebaseAuth = null;
+
+    async function completeFirebaseUser(firebaseUser) {
+      const idToken = await firebaseUser.getIdToken(true);
+      const authenticated = await apiRequest('/auth/firebase', {
+        method: 'POST',
+        body: JSON.stringify({ idToken })
+      });
+      await firebaseAuth.signOut();
+      await completeAuthentication(authenticated);
+    }
+
+    async function initializeFirebaseAuth() {
+      if (!googleLoginButton || !window.firebase) return;
+      try {
+        const config = await apiRequest('/config/firebase');
+        if (!firebase.apps.length) firebase.initializeApp(config);
+        firebaseAuth = firebase.auth();
+        googleLoginButton.disabled = false;
+        try {
+          const redirectResult = await firebaseAuth.getRedirectResult();
+          if (redirectResult?.user) await completeFirebaseUser(redirectResult.user);
+        } catch (error) {
+          console.error('Google redirect result failed:', error);
+          loginStatus.textContent = error.message;
+        }
+      } catch (error) {
+        googleLoginButton.disabled = true;
+        googleLoginButton.title = 'Google sign-in is not configured.';
+        console.warn('Google sign-in unavailable:', error.message);
+      }
+    }
+
+    async function completeAuthentication(authenticated) {
+      const user = authenticated.user;
+      database.session = {
+        id: user.id,
+        username: user.username,
+        name: user.name,
+        role: user.role,
+        loggedInAt: new Date().toLocaleString()
+      };
+      loginForm.reset();
+      loginStatus.textContent = '';
+      applySession();
+      await hydrateFromApi();
+      await hydrateAdvisers();
+      showView('dashboard');
     }
 
     async function hydrateFromApi(params = '') {
@@ -518,23 +569,30 @@
             body: JSON.stringify({ challengeToken: payload.challengeToken, code })
           });
         }
-        const user = authenticated.user;
-        database.session = {
-          id: user.id,
-          username: user.username,
-          name: user.name,
-          role: user.role,
-          loggedInAt: new Date().toLocaleString()
-        };
-        loginForm.reset();
-        loginStatus.textContent = '';
-        applySession();
-        await hydrateFromApi();
-        await hydrateAdvisers();
-        showView('dashboard');
+        await completeAuthentication(authenticated);
       } catch (error) {
         loginStatus.textContent = error.message;
         return;
+      }
+    });
+
+    googleLoginButton?.addEventListener('click', async () => {
+      if (!firebaseAuth) {
+        loginStatus.textContent = 'Google sign-in is not configured yet.';
+        return;
+      }
+      googleLoginButton.disabled = true;
+      loginStatus.textContent = 'Opening Google sign-in...';
+      try {
+        const provider = new firebase.auth.GoogleAuthProvider();
+        provider.setCustomParameters({ prompt: 'select_account' });
+        await firebaseAuth.signInWithRedirect(provider);
+        return;
+      } catch (error) {
+        console.error('Google sign-in failed:', error);
+        loginStatus.textContent = error.message;
+      } finally {
+        googleLoginButton.disabled = false;
       }
     });
 
@@ -1492,6 +1550,7 @@
     });
 
     applySession();
+    initializeFirebaseAuth();
     renderRecords();
     updateDashboard();
     restoreAiState();

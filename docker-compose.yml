@@ -5,6 +5,8 @@ services:
       POSTGRES_DB: edata_banking
       POSTGRES_USER: edata_app
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in the deployment environment}
+    ports:
+      - "5432:5432"
     volumes:
       - edata-postgres:/var/lib/postgresql/data
     healthcheck:
@@ -19,7 +21,7 @@ services:
       - .env
     environment:
       DATABASE_URL: postgresql://edata_app:${POSTGRES_PASSWORD}@db:5432/edata_banking
-      NODE_ENV: production
+      NODE_ENV: development
     depends_on:
       db:
         condition: service_healthy

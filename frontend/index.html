@@ -32,6 +32,7 @@
           <input class="field" id="loginUsername" type="text" placeholder="Username" autocomplete="username" required />
           <input class="field" id="loginPassword" type="password" placeholder="Password" autocomplete="current-password" required />
           <button class="dark-btn" type="submit">Log In</button>
+          <button class="light-btn google-login-btn" id="googleLoginButton" type="button" disabled>Sign in with Google</button>
           <div class="login-status" id="loginStatus" role="status" aria-live="polite"></div>
         </form>
         <div class="register-prompt">
@@ -592,6 +593,8 @@
     </div>
   </div>
 
+  <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-auth-compat.js"></script>
   <script src="assets/react/department-tabs.js?v=20261124-1"></script>
   <script src="app.js?v=20261124-1"></script>
 </body>

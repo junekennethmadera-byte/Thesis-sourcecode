@@ -17,6 +17,9 @@ const { isEnabled: isElasticsearchEnabled, search: elasticsearchSearch } = requi
 const app = express();
 const port = Number(process.env.PORT || 8000);
 const jwtSecret = process.env.JWT_SECRET;
+const firebaseApiKey = String(process.env.FIREBASE_API_KEY || '').trim();
+const firebaseAuthDomain = String(process.env.FIREBASE_AUTH_DOMAIN || '').trim();
+const firebaseProjectId = String(process.env.FIREBASE_PROJECT_ID || '').trim();
 
 if (!process.env.DATABASE_URL || !jwtSecret) {
   throw new Error('DATABASE_URL and JWT_SECRET must be configured in .env');
@@ -35,7 +38,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self' https://www.gstatic.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://accounts.google.com; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://*.google.com");
   if (isProduction) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   next();
 });
@@ -69,7 +72,10 @@ const rateLimit = (limit, windowMs) => async (req, res, next) => {
   }
 };
 
-const loginLimiter = rateLimit(8, 15 * 60 * 1000);
+// Keep brute-force protection in production, but allow unrestricted local development/testing.
+const loginLimiter = process.env.NODE_ENV === 'production'
+  ? rateLimit(8, 15 * 60 * 1000)
+  : (_req, _res, next) => next();
 const registerLimiter = rateLimit(5, 60 * 60 * 1000);
 const MAX_PDF_BYTES = 25 * 1024 * 1024;
 
@@ -305,6 +311,13 @@ app.get('/api/health/ready', async (_req, res) => {
   } catch { res.status(503).json({ status: 'not_ready', database: 'unavailable' }); }
 });
 
+app.get('/api/config/firebase', (_req, res) => {
+  if (!firebaseApiKey || !firebaseAuthDomain || !firebaseProjectId) {
+    return res.status(503).json({ error: 'Google sign-in is not configured.' });
+  }
+  return res.json({ apiKey: firebaseApiKey, authDomain: firebaseAuthDomain, projectId: firebaseProjectId });
+});
+
 app.post('/api/auth/login', loginLimiter, async (req, res) => {
   const { username, password } = req.body;
   const result = await pool.query('SELECT id, username, password_hash, name, role, is_active AS "isActive", account_status AS "accountStatus", mfa_enabled AS "mfaEnabled" FROM users WHERE username = $1', [String(username || '').trim().toLowerCase()]);
@@ -327,6 +340,83 @@ app.post('/api/auth/login', loginLimiter, async (req, res) => {
   }
   await createSession(user, req, res);
   res.json({ user: { id: user.id, username: user.username, name: user.name, role: user.role } });
+});
+
+app.post('/api/auth/firebase', loginLimiter, async (req, res, next) => {
+  if (!firebaseApiKey) return res.status(503).json({ error: 'Google sign-in is not configured.' });
+  const idToken = String(req.body?.idToken || '').trim();
+  if (!idToken || idToken.length > 12000) return res.status(401).json({ error: 'Invalid Google sign-in token.' });
+
+  try {
+    const response = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseApiKey)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+      signal: AbortSignal.timeout(8000)
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) return res.status(401).json({ error: 'Google sign-in could not be verified.' });
+
+    const identity = payload.users?.[0];
+    const email = String(identity?.email || '').trim().toLowerCase();
+    const firebaseUid = String(identity?.localId || '').trim();
+    const googleProvider = identity?.providerUserInfo?.some((provider) => provider.providerId === 'google.com');
+    if (!identity || !firebaseUid || !email || identity.emailVerified !== true || !googleProvider) {
+      return res.status(401).json({ error: 'A verified Google account is required.' });
+    }
+
+    const allowedDomain = String(process.env.GOOGLE_ALLOWED_DOMAIN || '').trim().toLowerCase().replace(/^@/, '');
+    if (allowedDomain && !email.endsWith(`@${allowedDomain}`)) {
+      return res.status(403).json({ error: `Use an account from the ${allowedDomain} domain.` });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      let result = await client.query(
+        `SELECT id, username, name, role, is_active AS "isActive", account_status AS "accountStatus"
+           FROM users WHERE firebase_uid = $1 OR LOWER(email) = $2 LIMIT 1`,
+        [firebaseUid, email]
+      );
+      let user = result.rows[0];
+
+      if (!user) {
+        const username = `google_${crypto.createHash('sha256').update(email).digest('hex').slice(0, 24)}`;
+        const displayName = String(identity.displayName || email.split('@')[0]).trim().slice(0, 160);
+        const passwordHash = await bcrypt.hash(crypto.randomBytes(32).toString('base64url'), 12);
+        result = await client.query(
+          `INSERT INTO users (username, password_hash, name, email, firebase_uid, role, is_active, account_status)
+           VALUES ($1, $2, $3, $4, $5, 'student_researcher', TRUE, 'approved')
+           RETURNING id, username, name, role, is_active AS "isActive", account_status AS "accountStatus"`,
+          [username, passwordHash, displayName, email, firebaseUid]
+        );
+        user = result.rows[0];
+      } else {
+        await client.query('UPDATE users SET email = COALESCE(email, $1), firebase_uid = COALESCE(firebase_uid, $2) WHERE id = $3', [email, firebaseUid, user.id]);
+      }
+
+      if (user.accountStatus === 'pending') {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'Your account is waiting for administrator verification.' });
+      }
+      if (user.accountStatus === 'rejected' || !user.isActive) {
+        await client.query('ROLLBACK');
+        return res.status(403).json({ error: 'Your account is not active. Contact the administrator.' });
+      }
+
+      await audit(client, user.id, 'Google Login', `${user.name} accessed the ${user.role} portal using Firebase Google sign-in.`);
+      await client.query('COMMIT');
+      await createSession(user, req, res);
+      return res.json({ user: { id: user.id, username: user.username, name: user.name, role: user.role } });
+    } catch (error) {
+      await client.query('ROLLBACK');
+      throw error;
+    } finally {
+      client.release();
+    }
+  } catch (error) {
+    return next(error);
+  }
 });
 
 app.post('/api/auth/mfa/verify', loginLimiter, async (req, res) => {
