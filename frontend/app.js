@@ -90,7 +90,7 @@
     const currentUserRole = document.querySelectorAll('[data-current-user-role]');
     const currentUserInitials = document.querySelectorAll('[data-current-user-initials]');
     const databaseKey = 'edataBankingDatabase';
-    const defaultHeatmapScores = [12, 18, 9, 24, 16, 30, 11, 21, 26, 14, 19, 34, 17, 22, 28, 13];
+    const defaultHeatmapScores = [];
     const defaultUsers = [];
     let apiToken = '';
     let notificationRefreshTimer = null;
@@ -99,11 +99,15 @@
     const records = database.manuscripts;
     const notifications = database.notifications;
     const auditLogs = database.auditLogs;
-    let heatmapScores = database.heatmapScores;
+    let heatmapScores = [];
+    let heatmapSections = [];
     let archivedAnalysisRecords = [];
     let archivedDepartmentFilter = '';
     let archivedSelectedId = '';
     const searchState = { page: 1, pageSize: 10, totalPages: 1, total: 0 };
+    let aiAnalysisGeneration = 0;
+    let aiAnalysisInProgress = false;
+    let suggestedClassificationTags = [];
 
     function loadDatabase() {
       const emptyDatabase = {
@@ -117,6 +121,7 @@
         citations: [],
         heatmapScores: [...defaultHeatmapScores],
         aiByUser: {},
+        lastAiByUser: {},
         ai: {
           originality: 0,
           suggestions: 0,
@@ -157,6 +162,7 @@
           workflow: Array.isArray(savedDatabase?.workflow) ? savedDatabase.workflow : [],
           citations: Array.isArray(savedDatabase?.citations) ? savedDatabase.citations : [],
           heatmapScores: Array.isArray(savedDatabase?.heatmapScores) ? savedDatabase.heatmapScores : [...defaultHeatmapScores],
+          lastAiByUser: savedDatabase?.lastAiByUser && typeof savedDatabase.lastAiByUser === 'object' ? savedDatabase.lastAiByUser : {},
           aiByUser: savedDatabase?.aiByUser && typeof savedDatabase.aiByUser === 'object' ? savedDatabase.aiByUser : {},
           ai: {
             ...emptyDatabase.ai,
@@ -188,34 +194,78 @@
     }
 
     let firebaseAuth = null;
+    let firebaseHandoffInProgress = false;
+
+    function firebaseErrorMessage(error) {
+      const code = String(error?.code || '').toLowerCase();
+      const messages = {
+        'auth/unauthorized-domain': 'Google sign-in is blocked for this website. Add this hostname to Firebase Authentication > Settings > Authorized domains.',
+        'auth/operation-not-allowed': 'Google sign-in is disabled. Enable the Google provider in Firebase Authentication > Sign-in method.',
+        'auth/invalid-api-key': 'The Firebase web API key is invalid. Check FIREBASE_API_KEY in the deployment environment.',
+        'auth/invalid-credential': 'Firebase rejected the Google credential. Check the Firebase project and Google provider configuration.',
+        'auth/internal-error': 'Firebase could not complete Google sign-in (auth/internal-error). Disable and re-enable Google in Firebase, verify the web OAuth client and Browser API key belong to this project, and confirm this hostname is authorized.',
+        'auth/popup-blocked': 'The browser blocked the Google sign-in window. Allow popups for this site and try again.',
+        'auth/popup-closed-by-user': 'The Google sign-in window was closed before login finished.',
+        'auth/cancelled-popup-request': 'Another Google sign-in window is already open.',
+        'auth/network-request-failed': 'The browser could not reach Firebase Authentication. Check the internet connection, browser extensions, and Browser API key restrictions.'
+      };
+      return messages[code] || error?.message || 'Google sign-in could not be completed.';
+    }
 
     async function completeFirebaseUser(firebaseUser) {
-      const idToken = await firebaseUser.getIdToken(true);
-      const authenticated = await apiRequest('/auth/firebase', {
-        method: 'POST',
-        body: JSON.stringify({ idToken })
-      });
-      await firebaseAuth.signOut();
-      await completeAuthentication(authenticated);
+      if (!firebaseUser || firebaseHandoffInProgress) return;
+      firebaseHandoffInProgress = true;
+      try {
+        loginStatus.textContent = 'Creating your Student Researcher session...';
+        const idToken = await firebaseUser.getIdToken(true);
+        const authenticated = await apiRequest('/auth/firebase', {
+          method: 'POST',
+          body: JSON.stringify({ idToken })
+        });
+        await completeAuthentication(authenticated);
+        // The application now owns the server session. Firebase cleanup must not
+        // prevent the user from entering the dashboard if it fails.
+        await firebaseAuth.signOut().catch(() => {});
+      } finally {
+        firebaseHandoffInProgress = false;
+      }
     }
 
     async function initializeFirebaseAuth() {
-      if (!googleLoginButton || !window.firebase) return;
+      if (!googleLoginButton) return;
+      if (!window.firebase) {
+        loginStatus.textContent = 'Google sign-in is unavailable because Firebase did not load.';
+        return;
+      }
       try {
         const config = await apiRequest('/config/firebase');
         if (!firebase.apps.length) firebase.initializeApp(config);
         firebaseAuth = firebase.auth();
         googleLoginButton.disabled = false;
+        firebaseAuth.onAuthStateChanged((user) => {
+          // Firebase keeps the Google credential in browser storage. Always
+          // hand an authenticated user to our backend when the app starts or
+          // when the same account signs in again; the backend will issue a
+          // fresh application session. This also recovers from a stale local
+          // session after a browser refresh or an expired server cookie.
+          if (user && !firebaseHandoffInProgress) {
+            completeFirebaseUser(user).catch((error) => {
+              console.error('Firebase session handoff failed:', error);
+              loginStatus.textContent = firebaseErrorMessage(error);
+            });
+          }
+        });
         try {
           const redirectResult = await firebaseAuth.getRedirectResult();
           if (redirectResult?.user) await completeFirebaseUser(redirectResult.user);
         } catch (error) {
           console.error('Google redirect result failed:', error);
-          loginStatus.textContent = error.message;
+          loginStatus.textContent = firebaseErrorMessage(error);
         }
       } catch (error) {
         googleLoginButton.disabled = true;
         googleLoginButton.title = 'Google sign-in is not configured.';
+        loginStatus.textContent = 'Google sign-in is unavailable. Check the Firebase configuration.';
         console.warn('Google sign-in unavailable:', error.message);
       }
     }
@@ -227,14 +277,23 @@
         username: user.username,
         name: user.name,
         role: user.role,
+        authProvider: authenticated.authProvider || 'password',
         loggedInAt: new Date().toLocaleString()
       };
+      saveDatabase();
       loginForm.reset();
       loginStatus.textContent = '';
       applySession();
-      await hydrateFromApi();
-      await hydrateAdvisers();
       showView('dashboard');
+      // Authentication is already complete at this point. Do not keep the
+      // user on the login screen just because a non-critical dashboard
+      // refresh (analytics, notifications, or adviser data) is unavailable.
+      try {
+        await hydrateFromApi();
+        await hydrateAdvisers();
+      } catch (error) {
+        console.error('Post-login dashboard refresh failed:', error);
+      }
     }
 
     async function hydrateFromApi(params = '') {
@@ -366,12 +425,12 @@
           ? payload.byCategory.map((item) => `<div class="item"><h5>${escapeHtml(item.category)}</h5><p>${item.count} manuscript${item.count === 1 ? '' : 's'} in this research category.</p></div>`).join('')
           : '<div class="empty-state">Category reports will appear after manuscripts are added.</div>';
       }
-      const max = Math.max(1, ...payload.byYear.map((item) => item.count));
-      document.querySelectorAll('.chart .bar-group').forEach((group, index) => {
-        const item = payload.byYear[index];
-        group.querySelectorAll('span').forEach((bar) => { bar.style.height = item ? `${Math.max(8, (item.count / max) * 100)}%` : '0%'; });
-        if (item) group.title = `${item.schoolYear}: ${item.count} manuscripts`;
-      });
+      if (window.EDataAnalyticsChart) {
+        window.EDataAnalyticsChart.update(payload.byYear);
+      } else {
+        const chartStatus = document.getElementById('thesisVolumeStatus');
+        if (chartStatus) chartStatus.textContent = 'Chart unavailable. Please reload the page.';
+      }
     }
 
     function escapeHtml(value) {
@@ -474,6 +533,7 @@
 
     function applySession() {
       if (!database.session) {
+        window.EDataAnalyticsChart?.clear();
         document.body.classList.remove('is-authenticated');
         applyRoleAccess();
         restoreAiState();
@@ -502,6 +562,7 @@
       views.forEach((view) => view.classList.remove('active'));
       document.getElementById(target).classList.add('active');
       title.textContent = pageCopy[target];
+      if (target === 'analytics') requestAnimationFrame(() => window.EDataAnalyticsChart?.resize());
     }
 
     function showPasswordReset(token = '') {
@@ -582,15 +643,42 @@
         return;
       }
       googleLoginButton.disabled = true;
-      loginStatus.textContent = 'Opening Google sign-in...';
+      loginStatus.textContent = 'Redirecting to Google sign-in...';
       try {
         const provider = new firebase.auth.GoogleAuthProvider();
         provider.setCustomParameters({ prompt: 'select_account' });
-        await firebaseAuth.signInWithRedirect(provider);
-        return;
+        try {
+          // Popup keeps the user on the app page and lets us immediately
+          // exchange the returned Firebase user for our server session.
+          loginStatus.textContent = 'Opening Google sign-in...';
+          const popupResult = await firebaseAuth.signInWithPopup(provider);
+          if (popupResult?.user) await completeFirebaseUser(popupResult.user);
+        } catch (error) {
+          const code = String(error?.code || '').toLowerCase();
+          if (['auth/operation-not-supported-in-this-environment', 'auth/popup-blocked'].includes(code)) {
+            loginStatus.textContent = 'Opening Google sign-in...';
+            let popupTimer;
+            try {
+              await Promise.race([
+                firebaseAuth.signInWithRedirect(provider),
+                new Promise((_, reject) => {
+                  popupTimer = window.setTimeout(() => {
+                    const timeout = new Error('The Google sign-in window did not respond.');
+                    timeout.code = 'auth/network-request-failed';
+                    reject(timeout);
+                  }, 8000);
+                })
+              ]);
+            } finally {
+              window.clearTimeout(popupTimer);
+            }
+            return;
+          }
+          throw error;
+        }
       } catch (error) {
         console.error('Google sign-in failed:', error);
-        loginStatus.textContent = error.message;
+        loginStatus.textContent = firebaseErrorMessage(error);
       } finally {
         googleLoginButton.disabled = false;
       }
@@ -752,10 +840,15 @@
 
     function setPercent(name, value) {
       document.querySelectorAll(`[data-percent="${name}"]`).forEach((item) => {
-        item.textContent = `${value}%`;
+        const description = item.dataset.scoreDescription;
+        const dashboardMetric = item.closest('.plagiarism-style-card');
+        item.textContent = value == null
+          ? (dashboardMetric ? '0' : 'Not assessed')
+          : `${value}%${description ? ` ${description}` : ''}`;
+        item.classList.toggle('is-unassessed', value == null);
       });
       document.querySelectorAll(`[data-progress="${name}"]`).forEach((item) => {
-        item.style.width = `${value}%`;
+        item.style.width = `${value == null ? 0 : value}%`;
       });
     }
 
@@ -1019,9 +1112,35 @@
     }
 
     function restoreAiState() {
-      // AI results belong to the manuscript currently being analyzed. Do not
-      // restore a previous manuscript's result when the page/session loads.
       resetAiState();
+      const saved = database.session && database.lastAiByUser?.[getAiScopeKey()];
+      if (!saved?.plagiarismReport) return;
+      database.aiByUser[getAiScopeKey()] = saved;
+      database.ai = saved;
+      setCount('suggestions', saved.suggestions || 0);
+      setCount('related', saved.related || 0);
+      renderClassificationResult(saved.semanticClassification);
+      renderPlagiarismReport(saved.plagiarismReport);
+      updateHeatmap(saved.plagiarismReport);
+      setAnalysisContext('Last analyzed: ' + saved.title + ' | ' + saved.analyzedAt);
+    }
+
+    function setAnalysisContext(message) {
+      document.querySelectorAll('[data-analysis-context]').forEach(item => { item.textContent = message.replace(/\u00e2\u20ac[\u201c\u201d]/g, '-'); });
+    }
+
+    function setSimilarityMessage(message) {
+      setPercent('originality', null);
+      setPercent('similarity', null);
+      document.querySelectorAll('[data-percent="originality"], [data-percent="similarity"]').forEach(item => {
+        if (!item.closest('.plagiarism-style-card')) item.textContent = message;
+      });
+    }
+
+    function rememberAiResult(result, report, title) {
+      const saved = { ...result, plagiarismReport: report, title, analyzedAt: new Date().toLocaleString() };
+      database.lastAiByUser[getAiScopeKey()] = saved;
+      setAnalysisContext('Last analyzed: ' + title + ' | ' + saved.analyzedAt);
     }
 
     function getAiScopeKey() {
@@ -1040,6 +1159,7 @@
     }
 
     function resetAiState() {
+      aiAnalysisGeneration += 1;
       const emptyAi = {
         originality: 0,
         suggestions: 0,
@@ -1048,33 +1168,105 @@
       };
       database.aiByUser[getAiScopeKey()] = emptyAi;
       database.ai = emptyAi;
-      setPercent('originality', 0);
+      setPercent('originality', null);
       setCount('suggestions', 0);
       setCount('related', 0);
-      classificationBadge.textContent = 'Ready';
+      renderClassificationResult(null);
       renderPlagiarismReport(null);
+      setAnalysisContext('Run Analyze Manuscript to check the current manuscript.');
       renderCitationRecommendations(null);
       heatmapScores = [...defaultHeatmapScores];
+      heatmapSections = [];
       renderHeatmap();
       saveDatabase();
     }
 
     function prepareAiForNewManuscript() {
+      if (aiAnalysisInProgress) {
+        resetAiState();
+        formStatus.textContent = 'Details changed. Run the analysis again after the current request finishes.';
+        return;
+      }
       const ai = getAiState();
       const hasPreviousResult = ai.originality > 0
+        || suggestedClassificationTags.length > 0
         || ai.suggestions > 0
         || ai.related > 0
         || ai.classification !== 'Ready';
       if (hasPreviousResult) resetAiState();
     }
 
+    function setAiAnalysisBusy(busy) {
+      aiAnalysisInProgress = busy;
+      [runPrecheck, analyzeSubmission, runArchivedAnalysis].filter(Boolean).forEach((button) => { button.disabled = busy; });
+    }
+
+    function renderClassificationResult(result, allowApply = false) {
+      const labels = { analyzing: 'Analyzing...', insufficient_input: 'More details needed', unavailable: 'Unavailable', uncertain: 'Needs review' };
+      const classified = result?.status === 'classified';
+      const label = classified ? result.category : result ? labels[result.status] || 'Unavailable' : 'Ready';
+      [classificationBadge, document.getElementById('classificationBadgeAi')].filter(Boolean).forEach((badge) => { badge.textContent = label; });
+      for (const id of ['classificationDetails', 'classificationDetailsAi']) {
+        const container = document.getElementById(id);
+        if (!container) continue;
+        container.replaceChildren();
+        if (!result) continue;
+        const lines = classified ? [
+          result.suggestedDepartment ? `Related department: ${result.suggestedDepartment}` : 'No single department suggested.',
+          `Research method: ${result.method || 'Not specified'}`,
+          result.inputScope === 'metadata-and-excerpt' ? 'Based on manuscript details and a text excerpt.' : 'Based on title, abstract, and keywords.',
+          result.message
+        ] : [result.message];
+        for (const text of lines.filter(Boolean)) {
+          const paragraph = document.createElement('p');
+          paragraph.textContent = text;
+          container.appendChild(paragraph);
+        }
+        if (classified && Array.isArray(result.tags) && result.tags.length) {
+          const tags = document.createElement('p');
+          tags.textContent = `Suggested tags: ${result.tags.join(', ')}`;
+          container.appendChild(tags);
+        }
+      }
+      suggestedClassificationTags = classified && allowApply && Array.isArray(result.tags) ? [...result.tags] : [];
+      document.getElementById('applyClassificationTags')?.classList.toggle('hidden', !suggestedClassificationTags.length);
+    }
+
     function renderPlagiarismReport(report) {
+      renderCitationConsistency(report?.citationConsistency);
+      if (report?.originality != null) { setPercent('originality', report.originality); setPercent('similarity', report.similarity); }
+      else setSimilarityMessage(!report ? 'Not analyzed yet' : report.status === 'no_sources' ? 'No comparable sources' : report.status === 'insufficient_input' ? 'More manuscript text needed' : 'Score unavailable');
       const targets = [plagiarismSources, plagiarismSourcesAi].filter(Boolean);
+      const coverage = report?.coverage || {};
+      const externalStates = { checked: 'Public abstract lookup completed.', unavailable: 'Public lookup unavailable; external coverage is incomplete.', disabled: 'Public lookup disabled.', no_query: 'Add a title or keywords for public-source lookup.', no_sources: 'No usable public abstracts were returned.', not_checked: 'Public sources were not checked.' };
+      const summary = report ? '<p>' + escapeHtml(coverage.internalChecked ?? report.checkedDocuments ?? 0) + ' repository sources and ' + escapeHtml(coverage.externalChecked ?? 0) + ' public abstracts compared.</p><p>' + escapeHtml(externalStates[coverage.externalStatus] || '') + '</p><p>' + escapeHtml(coverage.checkedSections ?? 0) + ' of ' + escapeHtml(coverage.sourceSections ?? 0) + ' eligible passages sampled. Up to 8 repository sources, 6 public abstracts, and 4 passages per source are compared. Scores describe sampled text only. Review citation context before deciding whether a match is plagiarism.</p>' : '';
+      const incomplete = report?.semanticAvailable === false ? '<p>Semantic analysis was unavailable. Only exact passage matching was completed.</p>' : '';
       const matches = report?.matches || [];
-      const content = matches.length
-        ? matches.map((match) => `<div class="item"><h5>${escapeHtml(match.title)} <span class="badge warn">${match.score}% similarity</span></h5><p>${escapeHtml(match.category || 'Uncategorized')} · ${match.matchedWords} shared terms</p>${match.matchedPhrases?.length ? `<small>Matched phrases: ${escapeHtml(match.matchedPhrases.slice(0, 3).join(' · '))}</small>` : ''}</div>`).join('')
-        : '<div class="empty-state">No significant matching phrases found in the internal repository.</div>';
-      targets.forEach((target) => { target.innerHTML = content; });
+      const content = matches.length ? matches.map(match => {
+        const link = typeof match.url === 'string' && match.url.startsWith('https://doi.org/') ? '<a href="' + escapeHtml(match.url) + '" target="_blank" rel="noopener">View public source</a>' : '';
+        const evidence = (match.evidence || []).map(item => '<p><strong>' + (item.type === 'exact' ? 'Exact passage match' : 'Possible paraphrase ? review required') + '</strong> ? Passage ' + escapeHtml(item.section) + '</p><p>Submitted: ' + escapeHtml(item.submittedExcerpt) + '</p><p>Source: ' + escapeHtml(item.sourceExcerpt) + '</p>').join('');
+        return '<div class="item"><h5>' + escapeHtml(match.title) + '</h5><p>' + escapeHtml(match.score) + '% passage similarity ? ' + escapeHtml(match.sourceType === 'external' ? 'Public abstract' : 'Repository manuscript') + '</p>' + link + evidence + '</div>';
+      }).join('') : '<div class="empty-state">' + (report?.status === 'no_sources' ? 'No comparable sources. Originality cannot be assessed.' : report?.status === 'insufficient_input' ? 'Add more manuscript text before checking.' : report ? 'No passages exceeded the matching threshold within the checked sources.' : 'No report generated yet.') + '</div>';
+      targets.forEach(target => { target.innerHTML = summary + incomplete + content; });
+    }
+
+    function renderCitationConsistency(report) {
+      const targets = document.querySelectorAll('[data-citation-consistency]');
+      if (!report) {
+        targets.forEach(target => { target.innerHTML = '<div class="empty-state">Analyze a manuscript PDF to check in-text citations against its reference list. Re-analyze older saved results to include this check.</div>'; });
+        return;
+      }
+      const labels = { consistent: 'No inconsistencies detected in supported citations', needs_review: 'Citations need review', partial: 'Partial check - review remaining text', not_assessed: 'Manuscript text needed' };
+      const title = labels[report.status] || 'Citation check needs review';
+      const counts = `${report.matchedCitations ?? 0} of ${report.inTextCitations ?? 0} detected citations matched; ${report.referenceEntries ?? 0} reference entries checked.`;
+      const findingLabels = { missing_reference: 'Missing reference', year_mismatch: 'Year mismatch', uncited_reference: 'Reference not found in text', duplicate_reference: 'Possible duplicate', ambiguous_reference: 'Ambiguous citation', unparsed_reference: 'Reference needs manual review', missing_reference_section: 'Reference section not found', empty_references: 'Empty reference list', no_citations: 'No citations detected', incomplete_text: 'Incomplete coverage', unsupported_citation: 'Unsupported citation' };
+      const findings = report.findings || [];
+      const details = findings.slice(0, 50).map(item => '<div class="item"><h5>' + escapeHtml(findingLabels[item.code] || 'Review needed') + '</h5><p>' + escapeHtml(item.message) + '</p>' + (item.citation ? '<p>Citation: ' + escapeHtml(item.citation) + '</p>' : '') + (item.reference ? '<p>Reference: ' + escapeHtml(item.reference) + '</p>' : '') + '</div>').join('');
+      const matches = (report.matches || []).slice(0, 30).map(item => '<div class="item"><p><strong>' + escapeHtml(item.citation) + '</strong></p><p>Reference ' + escapeHtml(item.referenceId) + ': ' + escapeHtml(item.reference) + '</p></div>').join('');
+      const summary = '<p><strong>' + escapeHtml(title) + '</strong></p><p>' + escapeHtml(counts) + '</p>';
+      const limits = findings.length > 50 ? '<p>Showing the first 50 of ' + findings.length + ' findings.</p>' : '';
+      const note = report.coverage?.note || (report.issues || []).join(' ');
+      targets.forEach(target => { target.innerHTML = summary + details + limits + (matches ? '<details><summary>Matched citations (' + (report.matchedCitations || 0) + ')</summary>' + matches + ((report.matches || []).length > 30 ? '<p>Showing the first 30 matches.</p>' : '') + '</details>' : '') + '<p>' + escapeHtml(note) + '</p>'; });
     }
 
     function renderCitationRecommendations(payload) {
@@ -1099,6 +1291,10 @@
     function renderHeatmap() {
       heatmapPreview.innerHTML = '';
       heatmapLarge.innerHTML = '';
+      if (!heatmapScores.length) {
+        heatmapPreview.textContent = 'No passages assessed.';
+        heatmapLarge.textContent = 'Run an analysis with comparable sources to see passage scores.';
+      }
 
       heatmapScores.forEach((score, index) => {
         const previewCell = document.createElement('span');
@@ -1110,17 +1306,14 @@
         largeCell.className = 'heat-cell';
         largeCell.style.setProperty('--heat', getHeatColor(score));
         largeCell.textContent = `${score}%`;
-        largeCell.title = `Section ${index + 1}: ${score}% similarity`;
+        largeCell.title = `Passage ${heatmapSections[index]?.section || index + 1}: ${score}% match similarity. ${heatmapSections[index]?.excerpt || ""}`;
         heatmapLarge.appendChild(largeCell);
       });
     }
 
-    function updateHeatmap(originality, suggestions, related) {
-      const similarity = 100 - originality;
-      heatmapScores = heatmapScores.map((score, index) => {
-        const wave = ((index * 13) + (suggestions * 7) + (related * 11)) % 34;
-        return Math.min(92, Math.max(8, similarity + wave));
-      });
+    function updateHeatmap(report) {
+      heatmapSections = report.sections || [];
+      heatmapScores = heatmapSections.map(section => section.score);
       renderHeatmap();
     }
 
@@ -1151,6 +1344,7 @@
     }
 
     async function runAiPrecheck() {
+      if (aiAnalysisInProgress) return;
       const titleValue = document.getElementById('thesisTitle').value.trim();
       const abstractValue = document.getElementById('abstract').value.trim();
       const keywordValue = document.getElementById('keywords').value.trim();
@@ -1162,6 +1356,11 @@
       }
 
       resetAiState();
+      const generation = aiAnalysisGeneration;
+      setAiAnalysisBusy(true);
+      setSimilarityMessage('Analysis in progress');
+      formStatus.textContent = 'Analyzing manuscript details...';
+      renderClassificationResult({ status: 'analyzing', message: 'Analyzing the research topic. Your department will remain unchanged.' });
 
       let result;
       let plagiarism;
@@ -1176,11 +1375,18 @@
           body: JSON.stringify({ title: titleValue, abstract: abstractValue, keywords: keywordValue, category: categoryValue, file: uploadedFile })
         });
         const citationQuery = [titleValue, abstractValue, keywordValue].filter(Boolean).join(' ');
-        const citations = await apiRequest(`/citations/recommend?q=${encodeURIComponent(citationQuery)}&style=APA`);
+        const citations = await apiRequest(`/citations/recommend?q=${encodeURIComponent(citationQuery)}&style=APA`).catch(() => ({ results: [], internal: [], warning: 'Citation lookup unavailable.' }));
+        if (generation !== aiAnalysisGeneration) return;
         renderCitationRecommendations(citations);
       } catch (error) {
-        formStatus.textContent = error.message;
+        if (generation === aiAnalysisGeneration) {
+          renderClassificationResult(result?.semanticClassification || { status: 'unavailable', message: 'Analysis could not be completed. Please try again.' }, true);
+          setSimilarityMessage('Analysis failed. Please try again.');
+          formStatus.textContent = error.message;
+        }
         return;
+      } finally {
+        setAiAnalysisBusy(false);
       }
       const originality = plagiarism.originality;
       const suggestions = result.suggestions;
@@ -1189,17 +1395,19 @@
       setPercent('originality', originality);
       setCount('suggestions', suggestions);
       setCount('related', related);
-      updateHeatmap(originality, suggestions, related);
-      classificationBadge.textContent = result.classification || 'Unclassified';
+      updateHeatmap(plagiarism);
+      renderClassificationResult(result.semanticClassification, true);
       renderPlagiarismReport(plagiarism);
       const aiResult = {
         originality,
         suggestions,
         related,
-        classification: result.classification || 'Unclassified'
+        classification: result.classification || 'Unclassified',
+        semanticClassification: result.semanticClassification
       };
       database.aiByUser[getAiScopeKey()] = aiResult;
       database.ai = aiResult;
+      rememberAiResult(aiResult, plagiarism, titleValue || "Untitled Manuscript");
       database.aiReports.unshift({
         id: Date.now(),
         title: titleValue || 'Untitled Manuscript',
@@ -1207,6 +1415,7 @@
         suggestions,
         related,
         classification: result.classification || 'Unclassified',
+        semanticClassification: result.semanticClassification,
         relatedTitles: result.related.map((item) => item.title),
         citationSuggestions: result.citationSuggestions,
         plagiarismReport: plagiarism,
@@ -1215,10 +1424,12 @@
       });
       saveDatabase();
       writeAudit('AI Pre-check', `${titleValue || 'Untitled Manuscript'} generated an originality result.`);
-      formStatus.textContent = 'AI pre-check complete.';
+      formStatus.textContent = result.semanticClassification?.status === 'classified'
+        ? 'AI pre-check complete. Review the suggested category and tags.'
+        : 'Pre-check complete. Classification needs attention; see Semantic Classification.';
       addNotification(
         'AI pre-check completed',
-        `${originality}% originality result is ready for review.`,
+        originality == null ? 'No comparable sources were available.' : `${originality}% of sampled text had no flagged match. Review the report coverage.`,
         'submission',
         'openHeatmap'
       );
@@ -1300,33 +1511,39 @@
     }
 
     async function analyzeArchivedManuscript() {
+      if (aiAnalysisInProgress) return;
       const record = archivedAnalysisRecords.find((item) => String(item.id) === String(archivedSelectedId));
       if (!record) {
         archivedAnalysisStatus.textContent = 'Select an archived manuscript first.';
         return;
       }
       resetAiState();
-      runArchivedAnalysis.disabled = true;
+      const generation = aiAnalysisGeneration;
+      setAiAnalysisBusy(true);
+      renderClassificationResult({ status: 'analyzing', message: 'Analyzing the archived manuscript details.' });
       archivedAnalysisStatus.textContent = 'Analyzing archived manuscript...';
+      setSimilarityMessage('Analysis in progress');
       try {
-        const body = JSON.stringify({ title: record.title, abstract: record.abstract || '', keywords: record.keywords || '', category: record.category || '' });
+        const body = JSON.stringify({ manuscriptId: record.id, title: record.title, abstract: record.abstract || '', keywords: record.keywords || '', category: record.category || '' });
         const result = await apiRequest('/ai/precheck', { method: 'POST', body });
         const plagiarism = await apiRequest('/ai/plagiarism', { method: 'POST', body });
         const citationQuery = [record.title, record.abstract, record.keywords].filter(Boolean).join(' ');
-        const citations = await apiRequest(`/citations/recommend?q=${encodeURIComponent(citationQuery)}&style=APA`);
+        const citations = await apiRequest(`/citations/recommend?q=${encodeURIComponent(citationQuery)}&style=APA`).catch(() => ({ results: [], internal: [], warning: 'Citation lookup unavailable.' }));
+        if (generation !== aiAnalysisGeneration) return;
         const originality = plagiarism.originality;
         const suggestions = result.suggestions;
         const related = plagiarism.matches.length;
         setPercent('originality', originality);
         setCount('suggestions', suggestions);
         setCount('related', related);
-        updateHeatmap(originality, suggestions, related);
-        classificationBadge.textContent = result.classification || 'Unclassified';
+        updateHeatmap(plagiarism);
+        renderClassificationResult(result.semanticClassification);
         renderPlagiarismReport(plagiarism);
         renderCitationRecommendations(citations);
-        const aiResult = { originality, suggestions, related, classification: result.classification || 'Unclassified' };
+        const aiResult = { originality, suggestions, related, classification: result.classification || 'Unclassified', semanticClassification: result.semanticClassification };
         database.aiByUser[getAiScopeKey()] = aiResult;
         database.ai = aiResult;
+        rememberAiResult(aiResult, plagiarism, record.title);
         database.aiReports.unshift({
           id: Date.now(),
           title: record.title,
@@ -1334,6 +1551,7 @@
           suggestions,
           related,
           classification: result.classification || 'Unclassified',
+          semanticClassification: result.semanticClassification,
           relatedTitles: result.related.map((item) => item.title),
           citationSuggestions: result.citationSuggestions,
           plagiarismReport: plagiarism,
@@ -1346,9 +1564,13 @@
         hideArchivedAnalysis();
         showView('ai');
       } catch (error) {
-        archivedAnalysisStatus.textContent = error.message;
+        if (generation === aiAnalysisGeneration) {
+          setSimilarityMessage('Analysis failed. Please try again.');
+          renderClassificationResult({ status: 'unavailable', message: 'Analysis could not be completed. Please try again.' });
+          archivedAnalysisStatus.textContent = error.message;
+        }
       } finally {
-        runArchivedAnalysis.disabled = false;
+        setAiAnalysisBusy(false);
       }
     }
 
@@ -1445,6 +1667,19 @@
       });
     }
 
+    document.getElementById('applyClassificationTags')?.addEventListener('click', () => {
+      if (!suggestedClassificationTags.length || aiAnalysisInProgress || !hasRole('student_researcher')) return;
+      const field = document.getElementById('keywords');
+      const existing = field.value.split(',').map((tag) => tag.trim()).filter(Boolean);
+      const merged = new Map(existing.map((tag) => [tag.toLowerCase(), tag]));
+      suggestedClassificationTags.forEach((tag) => {
+        if (!merged.has(tag.toLowerCase())) merged.set(tag.toLowerCase(), tag);
+      });
+      field.value = [...merged.values()].join(', ');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      formStatus.textContent = 'Suggested tags added. Review the Keywords field before submitting; your department is unchanged.';
+    });
+
     runPrecheck.addEventListener('click', runAiPrecheck);
     analyzeSubmission.addEventListener('click', runAiPrecheck);
     analyzeAi?.addEventListener('click', openArchivedAnalysis);
@@ -1490,7 +1725,8 @@
       control?.addEventListener('change', () => repositorySearchButton?.click());
     });
     departmentTabs.forEach((tab) => tab.addEventListener('click', () => {
-      if (!repositoryCategory) return;
+      // React tabs already trigger the search through their own click handler.
+      if (!repositoryCategory || tab.closest('#departmentTabsRoot')) return;
       repositoryCategory.value = tab.dataset.departmentTab || '';
       updateDepartmentTabs();
       repositorySearchButton?.click();

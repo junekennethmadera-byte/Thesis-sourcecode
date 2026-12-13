@@ -1,10 +1,16 @@
 const STOP_WORDS = new Set(['about', 'after', 'again', 'also', 'because', 'from', 'have', 'into', 'more', 'that', 'their', 'there', 'these', 'this', 'those', 'through', 'with', 'which', 'what', 'when', 'where', 'while', 'will', 'would', 'your']);
 const OpenAI = require('openai');
+const { aiProvider } = require('./ai-policy');
+const { localEmbedding } = require('./local-embeddings');
+const { MODEL_PROVIDER } = require('./local-model-config');
 const { extractPdfTextWithOcr } = require('./ocr');
 const { indexManuscript } = require('./elasticsearch');
 const embeddingModel = process.env.OPENAI_EMBEDDING_MODEL || 'text-embedding-3-small';
-const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
-const neuralEmbeddingsRequired = process.env.SEARCH_EMBEDDINGS_REQUIRED === 'true' || process.env.NODE_ENV === 'production';
+const neuralEmbeddingsRequired = process.env.SEARCH_EMBEDDINGS_REQUIRED === 'true';
+
+function embeddingProvider() {
+  return aiProvider() === 'local' ? MODEL_PROVIDER : `openai:${embeddingModel}`;
+}
 
 const SYNONYMS = {
   'online learning': ['e-learning', 'distance education', 'virtual classroom', 'remote instruction'],
@@ -72,11 +78,11 @@ function cosineSimilarity(left, right) {
 }
 
 async function createEmbedding(value) {
-  if (!openai) {
-    if (neuralEmbeddingsRequired) throw new Error('Neural search is required but OPENAI_API_KEY is not configured.');
-    return null;
-  }
+  if (!String(value || '').trim()) return null;
   try {
+    if (aiProvider() === 'local') return await localEmbedding(value);
+    if (!process.env.OPENAI_API_KEY) throw new Error('OpenAI is not configured.');
+    const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY, timeout: 25000, maxRetries: 0 });
     const response = await openai.embeddings.create({
       model: embeddingModel,
       input: normalize(value),
@@ -84,8 +90,9 @@ async function createEmbedding(value) {
     });
     return response.data[0].embedding;
   } catch (error) {
-    if (neuralEmbeddingsRequired) throw new Error(`Neural embedding request failed: ${error.message}`);
-    console.warn(`OpenAI embedding request failed; using local fallback: ${error.message}`);
+    if (neuralEmbeddingsRequired) throw new Error('Selected embedding provider unavailable. Check the local model or explicitly enabled provider.');
+    // Never expose credentials/manuscript text from provider error bodies.
+    console.warn('Embeddings unavailable; using local word matching.');
     return null;
   }
 }
@@ -103,11 +110,12 @@ async function buildSearchDocument(manuscript) {
   return {
     pdfText,
     textExtractionProvider: ocr.provider,
+    textExtractionComplete: ocr.complete,
     ocrPages: ocr.pages,
     searchableText,
     tokenVector: vectorize(searchableText),
     embedding: embedding || vectorize(expandQuery(searchableText)),
-    embeddingProvider: embedding ? 'openai' : 'local-fallback'
+    embeddingProvider: embedding ? embeddingProvider() : 'local-fallback'
   };
 }
 
@@ -115,14 +123,19 @@ async function scoreDocument(query, manuscript, indexed = {}, queryEmbedding = n
   if (!query) return 0;
   const expanded = expandQuery(query);
   const normalizedDocument = normalize(indexed.searchableText || manuscriptText(manuscript, indexed.pdfText));
-  const queryVector = queryEmbedding || vectorize(expanded);
-  const documentVector = queryEmbedding && indexed.embeddingProvider === 'openai'
+  // Existing OpenAI/token vectors must never be compared with MiniLM vectors.
+  // Old rows remain searchable lexically until an explicit reindex.
+  const compatible = Array.isArray(queryEmbedding) && Array.isArray(indexed.embedding)
+    && indexed.embeddingProvider === embeddingProvider()
+    && queryEmbedding.length === indexed.embedding.length;
+  const queryVector = compatible ? queryEmbedding : vectorize(expanded);
+  const documentVector = compatible
     ? indexed.embedding
     : indexed.tokenVector || vectorize(normalizedDocument);
   const semanticScore = cosineSimilarity(queryVector, documentVector) * 70;
   const exactScore = normalizedDocument.includes(normalize(query)) ? 20 : 0;
   const titleScore = normalize(manuscript.title).includes(normalize(query)) ? 10 : 0;
-  return Math.round(Math.min(100, semanticScore + exactScore + titleScore) * 100) / 100;
+  return Math.round(Math.max(0, Math.min(100, semanticScore + exactScore + titleScore)) * 100) / 100;
 }
 
 async function upsertSearchIndex(client, manuscript) {

@@ -1,0 +1,8 @@
+FROM postgres:16-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/*
+WORKDIR /backup-tool
+COPY backend/backup*.js backend/restore.js ./backend/
+RUN mkdir /backups && chown postgres:postgres /backups
+USER postgres
+ENTRYPOINT ["node"]
+CMD ["backend/backup-scheduler.js"]

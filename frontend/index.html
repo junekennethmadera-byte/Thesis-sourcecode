@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>E-Data Banking System</title>
-  <link rel="stylesheet" href="styles.css?v=20261123-2" />
+  <link rel="stylesheet" href="styles.css?v=20261212-5" />
 </head>
 <body>
   <section class="login-screen" id="loginScreen">
@@ -203,10 +203,10 @@
                   <small><span class="trend warn" data-count="reviews">0</span> assigned faculty reviews</small>
                   <div class="progress"><span data-progress="pending" style="width: 0%;"></span></div>
                 </div>
-                <div class="card metric dashboard-link" data-dashboard-view="ai" role="button" tabindex="0" aria-label="Open AI tools">
-                  <h4>Originality Average</h4>
-                  <strong data-percent="originality">0%</strong>
-                  <small>Plagiarism and similarity engine</small>
+                <div class="card metric plagiarism-style-card dashboard-link" data-dashboard-view="ai" role="button" tabindex="0" aria-label="Open AI tools">
+                  <h4>Unflagged Sampled Text</h4>
+                  <strong data-percent="originality">0</strong>
+                  <small>Latest analysis within checked sources</small>
                   <div class="progress"><span data-progress="originality" style="width: 0%;"></span></div>
                 </div>
                 <div class="card metric dashboard-link" data-dashboard-view="repository" role="button" tabindex="0" aria-label="View research categories">
@@ -343,12 +343,24 @@
                   <button class="dark-btn" type="button" id="analyzeSubmission">Analyze Manuscript</button>
                 </div>
                 <div class="tool-grid">
-                  <div class="tool-card"><h5>Plagiarism and Originality Checking</h5><p>Detect duplicate, similar, and paraphrased content from uploaded thesis manuscripts.</p><div class="progress"><span data-progress="originality" style="width: 0%;"></span></div><span class="badge good"><span data-percent="originality">0%</span> originality</span></div>
+                  <div class="tool-card similarity-card">
+                    <h5>Plagiarism and Originality Checking</h5>
+                    <p>Check manuscript passages for exact matches and possible paraphrases.</p>
+                    <div class="progress"><span data-progress="originality" style="width: 0%;"></span></div>
+                    <span class="badge good similarity-badge" aria-live="polite"><span data-percent="originality" data-score-description="unflagged sampled text">Not analyzed yet</span></span>
+                    <details class="analysis-history">
+                      <summary>Analysis details</summary>
+                      <p>Similarity score: <span data-percent="similarity">Not analyzed yet</span></p>
+                      <p>Scores cover sampled passages compared with repository manuscripts and available public scholarly abstracts.</p>
+                      <p data-analysis-context>Run Analyze Manuscript to check the current manuscript.</p>
+                    </details>
+                  </div>
                   <div class="tool-card"><h5>Citation Recommendation</h5><p>Suggest related studies and APA or MLA citation formats based on topic, keywords, and abstract.</p><span class="badge"><span data-count="suggestions">0</span> suggestions</span></div>
                   <div class="tool-card full"><h5>Recommended References</h5><div class="list" id="citationRecommendations"><div class="empty-state">Analyze a manuscript to find scholarly references.</div></div></div>
-                  <div class="tool-card"><h5>Semantic Classification</h5><p>Automatically tag manuscripts by discipline, method, keywords, and related concepts.</p><span class="badge" id="classificationBadge">Ready</span></div>
+                  <div class="tool-card"><h5>Semantic Classification</h5><p>Suggest a research discipline and topic tags from the title, abstract, and keywords.</p><span class="badge" id="classificationBadge">Ready</span><div id="classificationDetails" class="classification-details" aria-live="polite"></div><button class="dark-btn hidden" type="button" id="applyClassificationTags">Add suggested tags to keywords</button></div>
                   <div class="tool-card"><h5>Similarity and Document Analysis</h5><p>Compare a manuscript against archived research to identify topic overlap and related studies.</p><span class="badge warn"><span data-count="related">0</span> related theses</span></div>
-                  <div class="tool-card full" id="plagiarismReport"><h5>Originality Report</h5><p>Run the pre-check to see matching phrases and source manuscripts from the internal repository.</p><div class="list" id="plagiarismSources"><div class="empty-state">No report generated yet.</div></div></div>
+                  <div class="tool-card full" id="plagiarismReport"><h5>Similarity Evidence Report</h5><p>Review source passages, possible paraphrases, and the actual comparison coverage.</p><div class="list" id="plagiarismSources"><div class="empty-state">No report generated yet.</div></div></div>
+              <div class="tool-card full"><h5>Citation Consistency Check</h5><p>Match in-text citations to the manuscript reference list and review missing, mismatched, or unused entries.</p><div class="list citation-consistency" data-citation-consistency aria-live="polite"><div class="empty-state">Analyze a manuscript PDF to check citations and references.</div></div></div>
                   <div class="tool-card heatmap-card">
                     <button class="heatmap-open" type="button" id="openHeatmap">
                       <h5>Similarity Heatmap</h5>
@@ -388,12 +400,24 @@
               <button class="dark-btn" type="button" id="analyzeAi">Analyze Manuscript</button>
             </div>
             <div class="tool-grid">
-              <div class="tool-card"><h5>Plagiarism and Originality Checking</h5><p>Detect duplicate, similar, and paraphrased content from uploaded thesis manuscripts.</p><div class="progress"><span data-progress="originality" style="width: 0%;"></span></div><span class="badge good"><span data-percent="originality">0%</span> originality</span></div>
+              <div class="tool-card similarity-card">
+                    <h5>Plagiarism and Originality Checking</h5>
+                    <p>Check manuscript passages for exact matches and possible paraphrases.</p>
+                    <div class="progress"><span data-progress="originality" style="width: 0%;"></span></div>
+                    <span class="badge good similarity-badge" aria-live="polite"><span data-percent="originality" data-score-description="unflagged sampled text">Not analyzed yet</span></span>
+                    <details class="analysis-history">
+                      <summary>Analysis details</summary>
+                      <p>Similarity score: <span data-percent="similarity">Not analyzed yet</span></p>
+                      <p>Scores cover sampled passages compared with repository manuscripts and available public scholarly abstracts.</p>
+                      <p data-analysis-context>Run Analyze Manuscript to check the current manuscript.</p>
+                    </details>
+                  </div>
               <div class="tool-card"><h5>Citation Recommendation</h5><p>Suggest related studies and APA or MLA citation formats based on topic, keywords, and abstract.</p><span class="badge"><span data-count="suggestions">0</span> suggestions</span></div>
               <div class="tool-card full"><h5>Recommended References</h5><div class="list" id="citationRecommendationsAi"><div class="empty-state">Analyze a manuscript to find scholarly references.</div></div></div>
-              <div class="tool-card"><h5>Semantic Classification</h5><p>Automatically tag manuscripts by discipline, method, keywords, and related concepts.</p><span class="badge">NLP enabled</span></div>
+              <div class="tool-card"><h5>Semantic Classification</h5><p>Suggest a research discipline and topic tags from the title, abstract, and keywords.</p><span class="badge" id="classificationBadgeAi">Ready</span><div id="classificationDetailsAi" class="classification-details" aria-live="polite"></div></div>
               <div class="tool-card"><h5>Similarity and Document Analysis</h5><p>Compare a manuscript against archived research to identify topic overlap and related studies.</p><span class="badge warn"><span data-count="related">0</span> related theses</span></div>
-              <div class="tool-card full" id="plagiarismReportAi"><h5>Originality Report</h5><p>Results are explainable and show which archived manuscripts share phrases with this submission.</p><div class="list" id="plagiarismSourcesAi"><div class="empty-state">No report generated yet.</div></div></div>
+              <div class="tool-card full" id="plagiarismReportAi"><h5>Similarity Evidence Report</h5><p>Matches include source passages and links when public abstracts are available.</p><div class="list" id="plagiarismSourcesAi"><div class="empty-state">No report generated yet.</div></div></div>
+              <div class="tool-card full"><h5>Citation Consistency Check</h5><p>Match in-text citations to the manuscript reference list and review missing, mismatched, or unused entries.</p><div class="list citation-consistency" data-citation-consistency aria-live="polite"><div class="empty-state">Analyze a manuscript PDF to check citations and references.</div></div></div>
             </div>
           </div>
         </section>
@@ -404,18 +428,23 @@
               <div class="panel-head">
                 <div>
                   <h4>Thesis Volume by School Year</h4>
-                  <p>Reports for archived documents, yearly submissions, and research volume.</p>
+                  <p>Manuscript counts per school year, including all workflow statuses.</p>
                 </div>
               </div>
-              <div class="chart" aria-label="Thesis volume chart">
-                <div class="axis"><span>100</span><span>80</span><span>60</span><span>40</span><span>20</span></div>
-                <div class="bar-group"><span style="height: 0%;"></span><span style="height: 0%;"></span></div>
-                <div class="bar-group"><span style="height: 0%;"></span><span style="height: 0%;"></span></div>
-                <div class="bar-group"><span style="height: 0%;"></span><span style="height: 0%;"></span></div>
-                <div class="bar-group"><span style="height: 0%;"></span><span style="height: 0%;"></span></div>
-                <div class="bar-group"><span style="height: 0%;"></span><span style="height: 0%;"></span></div>
-                <div class="bar-group"><span style="height: 0%;"></span><span style="height: 0%;"></span></div>
+              <p id="thesisVolumeStatus" class="chart-status" role="status">No manuscript data to display.</p>
+              <div class="thesis-volume-chart" id="thesisVolumeContainer" hidden>
+                <canvas id="thesisVolumeChart" role="img" aria-label="Thesis volume by school year. No data to display."></canvas>
               </div>
+              <details class="chart-data" id="thesisVolumeData" hidden>
+                <summary>View manuscript counts</summary>
+                <div class="table-wrap">
+                  <table>
+                    <caption>Manuscripts by school year — all workflow statuses</caption>
+                    <thead><tr><th scope="col">School year</th><th scope="col">Manuscripts</th></tr></thead>
+                    <tbody id="thesisVolumeRows"></tbody>
+                  </table>
+                </div>
+              </details>
             </div>
             <div class="card panel">
               <div class="panel-head">
@@ -507,7 +536,7 @@
       <div class="modal-head">
         <div>
           <h4 id="heatmapTitle">Similarity Heatmap</h4>
-          <p>Review the stronger colored blocks first. Red and gold blocks indicate sections with higher similarity risk.</p>
+          <p>Each block represents a sampled passage. Scores show its strongest flagged match within the checked sources. A zero means no match exceeded the threshold.</p>
         </div>
         <button class="modal-close" type="button" id="closeHeatmap" aria-label="Close heatmap">x</button>
       </div>
@@ -595,7 +624,8 @@
 
   <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/11.0.2/firebase-auth-compat.js"></script>
-  <script src="assets/react/department-tabs.js?v=20261124-1"></script>
-  <script src="app.js?v=20261124-1"></script>
+  <script src="assets/react/department-tabs.js?v=20261212-1"></script>
+  <script src="assets/charts/analytics-chart.js?v=20261212-1"></script>
+  <script src="app.js?v=20261213-21"></script>
 </body>
 </html>
