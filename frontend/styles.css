@@ -980,41 +980,37 @@
       color: var(--bad);
     }
 
-    .chart {
-      height: 235px;
-      display: grid;
-      grid-template-columns: 42px repeat(6, 1fr);
-      gap: 18px;
-      align-items: end;
-      padding-top: 8px;
+    #analytics .panel {
+      min-width: 0;
     }
 
-    .axis {
-      height: 100%;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
+    .thesis-volume-chart {
+      position: relative;
+      height: 280px;
+      width: 100%;
+      min-width: 0;
+    }
+
+    .chart-status {
       color: var(--muted);
-      font-size: 12px;
+      font-size: 13px;
+      margin: 0 0 16px;
     }
 
-    .bar-group {
-      height: 100%;
-      display: flex;
-      gap: 9px;
-      align-items: end;
-      justify-content: center;
-      border-bottom: 1px solid var(--line);
+    .chart-data {
+      margin-top: 16px;
     }
 
-    .bar-group span {
-      width: 16px;
-      border-radius: 999px 999px 0 0;
-      background: #aeb4bd;
+    .chart-data summary {
+      cursor: pointer;
+      color: var(--accent);
+      font-size: 13px;
     }
 
-    .bar-group span:nth-child(2) {
-      background: #343941;
+    .chart-data caption {
+      padding: 12px 0;
+      text-align: left;
+      color: var(--muted);
     }
 
     .table-wrap {
@@ -1339,6 +1335,46 @@
       border-radius: 18px;
       padding: 22px;
       background: #fff;
+    }
+
+    /* Match the dashboard plagiarism summary to the existing AI tool-card UI. */
+    .plagiarism-style-card {
+      min-height: 176px;
+      align-content: start;
+      gap: 10px;
+      padding: 22px;
+      border-top-width: 4px;
+      border-top-color: var(--accent);
+    }
+
+    .plagiarism-style-card h4 {
+      font-size: 17px;
+    }
+
+    .plagiarism-style-card strong {
+      font-size: 30px;
+    }
+
+    .classification-details {
+      display: grid;
+      gap: 8px;
+      overflow-wrap: anywhere;
+    }
+
+    .similarity-card { min-width: 0; }
+    .citation-consistency { min-width: 0; overflow-wrap: anywhere; }
+    .citation-consistency details { display: grid; gap: 10px; }
+    .citation-consistency summary { cursor: pointer; color: var(--accent); }
+    .similarity-badge { white-space: normal; text-align: center; overflow-wrap: anywhere; }
+    .analysis-history { font-size: 12px; overflow-wrap: anywhere; }
+    .analysis-history summary { cursor: pointer; color: var(--muted); }
+    .analysis-history p { padding-top: 8px; }
+
+    #classificationBadge,
+    #classificationBadgeAi {
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
 
     .tool-card:nth-child(2) {

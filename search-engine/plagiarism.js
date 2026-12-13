@@ -60,6 +60,7 @@ function reportPlagiarism(sourceText, candidates) {
 }
 
 async function checkExternalPlagiarism(sourceText) {
+  if (!require('./ai-policy').externalPlagiarismEnabled()) return null;
   const endpoint = String(process.env.PLAGIARISM_API_URL || '').trim();
   if (!endpoint) return null;
   const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };

@@ -7,7 +7,10 @@
   "scripts": {
     "start": "node backend/server.js",
     "build:react": "vite build",
+    "build:charts": "vite build --config vite.charts.config.mjs",
     "test": "node --test",
+    "ai:prepare": "node scripts/prepare-local-ai.js",
+    "ai:check": "node scripts/check-local-ai.js",
     "migrate": "node backend/migrate.js",
     "create-user": "node backend/create-user.js",
     "reindex:search": "node backend/reindex-search.js",
@@ -22,9 +25,11 @@
   },
   "dependencies": {
     "@elastic/elasticsearch": "^9.5.1",
+    "@huggingface/transformers": "4.3.2",
     "@napi-rs/canvas": "^1.1.0",
     "@vitejs/plugin-react": "^6.3.0",
     "bcryptjs": "^3.0.2",
+    "chart.js": "4.6.3",
     "dotenv": "^16.4.7",
     "express": "^5.1.0",
     "jsonwebtoken": "^9.0.2",

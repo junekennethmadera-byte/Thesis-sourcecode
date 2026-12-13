@@ -80,23 +80,6 @@ async function recommendCitations(query, { limit = 6, style = 'APA' } = {}) {
   };
 }
 
-function analyzeCitationConsistency(text) {
-  const source = String(text || '');
-  const inTextAuthorYear = [...source.matchAll(/\(([A-Z][A-Za-z'’-]{2,})(?:\s+et\s+al\.)?,?\s+(19|20)\d{2}[a-z]?\)/g)];
-  const numberedCitations = [...source.matchAll(/\[(\d{1,3}(?:\s*[,;–-]\s*\d{1,3})*)\]/g)];
-  const referenceSection = source.match(/\b(?:references|bibliography|works cited)\b([\s\S]*)/i)?.[1] || '';
-  const referenceEntries = referenceSection.split(/\n{2,}|(?=\d+\.\s)/).map(clean).filter((entry) => entry.length > 30);
-  const issues = [];
-  if (!inTextAuthorYear.length && !numberedCitations.length) issues.push('No recognizable in-text citations were detected.');
-  if ((inTextAuthorYear.length || numberedCitations.length) && !referenceSection) issues.push('In-text citations were detected but no References/Bibliography section was found.');
-  if (referenceSection && !referenceEntries.length) issues.push('A References section exists but no complete reference entries were detected.');
-  return {
-    provider: 'citation-pattern-analysis',
-    inTextCitations: inTextAuthorYear.length + numberedCitations.length,
-    referenceEntries: referenceEntries.length,
-    consistent: issues.length === 0,
-    issues
-  };
-}
+const { analyzeCitationConsistency } = require('./citation-consistency');
 
 module.exports = { analyzeCitationConsistency, formatCitation, recommendCitations };

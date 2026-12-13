@@ -2,13 +2,15 @@ const { upsertSearchIndex } = require('../search-engine');
 const { extractMetadataFromText } = require('../search-engine/metadata');
 const { analyzeCitationConsistency } = require('../search-engine/citations');
 const { checkExternalPlagiarism, reportPlagiarism } = require('../search-engine/plagiarism');
+const { classifyManuscript } = require('../search-engine/classification');
+const { analyzeSimilarity } = require('../search-engine/similarity-analysis');
 
 async function claimJob(pool) {
   const client = await pool.connect();
   try {
     await client.query('BEGIN');
     const result = await client.query(
-      `SELECT id, job_type AS "jobType", manuscript_id AS "manuscriptId"
+      `SELECT id, job_type AS "jobType", manuscript_id AS "manuscriptId", attempts
          FROM processing_jobs
         WHERE status = 'queued' AND available_at <= NOW()
         ORDER BY created_at
@@ -34,7 +36,7 @@ async function analyzeJob(pool, job) {
   const client = await pool.connect();
   try {
     const manuscriptResult = await client.query(
-      `SELECT id, title, authors, adviser, category, school_year AS "schoolYear", abstract, keywords, file_data AS "fileData"
+      `SELECT id, title, authors, adviser, category, submitted_by, school_year AS "schoolYear", abstract, keywords, file_data AS "fileData"
          FROM manuscripts WHERE id = $1`,
       [job.manuscriptId]
     );
@@ -51,13 +53,14 @@ async function analyzeJob(pool, job) {
       `SELECT m.id, m.title, m.category, m.status,
               COALESCE(NULLIF(s.pdf_text, ''), CONCAT_WS(' ', m.title, m.authors, m.abstract, m.keywords)) AS text
          FROM manuscripts m LEFT JOIN manuscript_search_index s ON s.manuscript_id = m.id
-        WHERE m.status IN ('Approved', 'Archived') AND m.id <> $1`,
-      [manuscript.id]
+        WHERE (m.status = 'Archived' OR (m.status = 'Approved' AND m.submitted_by = $2)) AND m.id <> $1`,
+      [manuscript.id, manuscript.submitted_by]
     );
-    const plagiarism = reportPlagiarism(indexedDocument.searchableText, candidates.rows);
+    const plagiarism = await analyzeSimilarity(indexedDocument.pdfText || indexedDocument.searchableText, candidates.rows, manuscript);
     const external = await checkExternalPlagiarism(indexedDocument.searchableText);
-    const citationConsistency = analyzeCitationConsistency(indexedDocument.pdfText);
-    const report = { ...plagiarism, external, citationConsistency, metadata: extractedMetadata };
+    const citationConsistency = analyzeCitationConsistency(indexedDocument.pdfText, { source: indexedDocument.pdfText ? 'manuscript_text' : 'metadata_only', complete: indexedDocument.textExtractionComplete });
+    const semanticClassification = await classifyManuscript({ ...extractedMetadata, text: indexedDocument.pdfText });
+    const report = { ...plagiarism, external, citationConsistency, metadata: extractedMetadata, semanticClassification };
     const similarity = external ? Math.max(plagiarism.similarity, external.similarity) : plagiarism.similarity;
     await client.query('UPDATE manuscripts SET similarity_score = $1, ai_report = $2 WHERE id = $3', [similarity, JSON.stringify(report), manuscript.id]);
     await client.query('UPDATE processing_jobs SET status = $1, completed_at = NOW(), last_error = NULL WHERE id = $2', ['completed', job.id]);

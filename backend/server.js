@@ -9,7 +9,11 @@ const { Pool } = require('pg');
 const { createEmbedding, extractPdfText, scoreDocument, suggestions, upsertSearchIndex } = require('../search-engine');
 const { extractPdfTextWithOcr } = require('../search-engine/ocr');
 const { reportPlagiarism } = require('../search-engine/plagiarism');
-const { recommendCitations } = require('../search-engine/citations');
+const { analyzeSimilarity } = require('../search-engine/similarity-analysis');
+const { recommendCitations, analyzeCitationConsistency } = require('../search-engine/citations');
+const { classifyManuscript } = require('../search-engine/classification');
+const { aiStatus, verifyLocalAI } = require('../search-engine/ai-status');
+const { externalPlagiarismEnabled } = require('../search-engine/ai-policy');
 const { startProcessingWorker } = require('./processing-worker');
 const { scanPdfForMalware } = require('./file-scanner');
 const { isEnabled: isElasticsearchEnabled, search: elasticsearchSearch } = require('../search-engine/elasticsearch');
@@ -38,7 +42,7 @@ app.use((req, res, next) => {
   res.setHeader('X-Frame-Options', 'DENY');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self' https://www.gstatic.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://accounts.google.com; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://*.google.com");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; object-src 'none'; script-src 'self' https://www.gstatic.com https://apis.google.com; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://www.gstatic.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://accounts.google.com https://apis.google.com; frame-src 'self' https://*.firebaseapp.com https://apis.google.com https://accounts.google.com https://*.google.com");
   if (isProduction) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   next();
 });
@@ -135,9 +139,9 @@ const isProduction = process.env.NODE_ENV === 'production';
 if (isProduction) {
   const productionChecks = {
     jwt: Boolean(jwtSecret && jwtSecret.length >= 64),
-    embeddings: Boolean(process.env.OPENAI_API_KEY),
+    embeddings: aiStatus().embeddingsConfigured,
     malwareScan: Boolean(process.env.CLAMSCAN_PATH),
-    externalPlagiarism: Boolean(process.env.PLAGIARISM_API_URL),
+    externalPlagiarism: process.env.EXTERNAL_PLAGIARISM_REQUIRED !== 'true' || externalPlagiarismEnabled(),
     passwordResetDelivery: Boolean(process.env.PASSWORD_RESET_WEBHOOK_URL),
     backupEncryption: /^[a-f0-9]{64}$/i.test(String(process.env.BACKUP_ENCRYPTION_KEY || '')),
     demoSeedingDisabled: process.env.SEED_DEMO_ACCOUNTS !== 'true'
@@ -263,7 +267,7 @@ function fileMetadata(fileData) {
 
 async function getPlagiarismCandidates(client) {
   const result = await client.query(
-    `SELECT m.id, m.title, m.category, m.status,
+    `SELECT m.id, m.title, m.category, m.status, m.submitted_by,
             COALESCE(NULLIF(s.pdf_text, ''), CONCAT_WS(' ', m.title, m.authors, m.abstract, m.keywords)) AS text
        FROM manuscripts m
        LEFT JOIN manuscript_search_index s ON s.manuscript_id = m.id
@@ -272,9 +276,11 @@ async function getPlagiarismCandidates(client) {
   return result.rows;
 }
 
-async function createPlagiarismReport(client, sourceText) {
+async function createPlagiarismReport(client, sourceText, metadata = {}, excludeId = null, viewer = null, citationOptions = {}) {
   const candidates = await getPlagiarismCandidates(client);
-  return reportPlagiarism(sourceText, candidates);
+  const report = await analyzeSimilarity(sourceText, candidates.filter(item => String(item.id) !== String(excludeId)
+    && (viewer ? canAccessManuscript(viewer, item) : item.status === 'Archived')), metadata);
+  return { ...report, citationConsistency: analyzeCitationConsistency(sourceText, citationOptions) };
 }
 
 async function extractUploadedText(fileData) {
@@ -307,7 +313,10 @@ app.get('/api/health', async (_req, res) => {
 app.get('/api/health/ready', async (_req, res) => {
   try {
     await pool.query('SELECT 1');
-    res.json({ status: 'ready', database: 'connected', providers: { embeddings: Boolean(process.env.OPENAI_API_KEY), malwareScan: Boolean(process.env.CLAMSCAN_PATH), externalPlagiarism: Boolean(process.env.PLAGIARISM_API_URL), passwordResetDelivery: Boolean(process.env.PASSWORD_RESET_WEBHOOK_URL) } });
+    const ai = await verifyLocalAI();
+    const ready = ai.provider === 'local' ? ai.inferenceVerified : ai.embeddingsConfigured;
+    res.status(ready ? 200 : 503).json({ status: ready ? 'ready' : 'not_ready', database: 'connected', ai,
+      providers: { embeddings: ready, googleAuth: Boolean(firebaseApiKey && firebaseAuthDomain && firebaseProjectId), malwareScan: Boolean(process.env.CLAMSCAN_PATH), externalPlagiarism: externalPlagiarismEnabled(), passwordResetDelivery: Boolean(process.env.PASSWORD_RESET_WEBHOOK_URL) } });
   } catch { res.status(503).json({ status: 'not_ready', database: 'unavailable' }); }
 });
 
@@ -392,6 +401,10 @@ app.post('/api/auth/firebase', loginLimiter, async (req, res, next) => {
         );
         user = result.rows[0];
       } else {
+        if (user.role !== 'student_researcher') {
+          await client.query('ROLLBACK');
+          return res.status(403).json({ error: 'Google sign-in is available for Student Researcher accounts only. Use your username and password for this account.' });
+        }
         await client.query('UPDATE users SET email = COALESCE(email, $1), firebase_uid = COALESCE(firebase_uid, $2) WHERE id = $3', [email, firebaseUid, user.id]);
       }
 
@@ -407,7 +420,10 @@ app.post('/api/auth/firebase', loginLimiter, async (req, res, next) => {
       await audit(client, user.id, 'Google Login', `${user.name} accessed the ${user.role} portal using Firebase Google sign-in.`);
       await client.query('COMMIT');
       await createSession(user, req, res);
-      return res.json({ user: { id: user.id, username: user.username, name: user.name, role: user.role } });
+      return res.json({
+        authProvider: 'google',
+        user: { id: user.id, username: user.username, name: user.name, role: user.role }
+      });
     } catch (error) {
       await client.query('ROLLBACK');
       throw error;
@@ -630,7 +646,8 @@ app.get('/api/manuscripts', authenticate, async (req, res) => {
     .filter((manuscript) => !status || normalizeSearch(manuscript.status) === status)
     .map(async (manuscript) => ({
       ...manuscript,
-      searchScore: elasticsearchScores?.get(String(manuscript.id)) ?? await scoreDocument(search, manuscript, manuscript, queryEmbedding)
+      searchScore: Math.max(await scoreDocument(search, manuscript, manuscript, queryEmbedding),
+        Math.min(100, elasticsearchScores?.get(String(manuscript.id)) || 0))
     }))
   manuscripts = await Promise.all(manuscripts)
   manuscripts = manuscripts
@@ -879,7 +896,7 @@ app.post('/api/manuscripts/:id/revise', authenticate, requireRole('student_resea
     await client.query('INSERT INTO processing_jobs (job_type, manuscript_id) VALUES ($1, $2)', ['revision_analysis', req.params.id]);
     const updated = await client.query('SELECT id, title, authors, adviser, category, school_year AS "schoolYear", abstract, keywords, file_data AS "fileData" FROM manuscripts WHERE id = $1', [req.params.id]);
     const indexedDocument = await upsertSearchIndex(client, updated.rows[0]);
-    const plagiarism = await createPlagiarismReport(client, indexedDocument.searchableText);
+    const plagiarism = await createPlagiarismReport(client, indexedDocument.pdfText || indexedDocument.searchableText, updated.rows[0], req.params.id, req.user, { source: indexedDocument.pdfText ? 'manuscript_text' : 'metadata_only', complete: indexedDocument.textExtractionComplete });
     await client.query('UPDATE manuscripts SET similarity_score = $1, ai_report = $2 WHERE id = $3', [plagiarism.similarity, JSON.stringify(plagiarism), req.params.id]);
     await client.query('INSERT INTO workflow_events (manuscript_id, status, action, handled_by, notes) VALUES ($1, $2, $3, $4, $5)', [req.params.id, 'For Review', 'Revision Submitted', req.user.id, req.body.notes || null]);
     await audit(client, req.user.id, 'Revision Submitted', `${manuscript.title} revision was submitted for review.`);
@@ -895,12 +912,26 @@ app.post('/api/manuscripts/:id/revise', authenticate, requireRole('student_resea
   } catch (error) { await client.query('ROLLBACK'); next(error); } finally { client.release(); }
 });
 
-app.post('/api/ai/plagiarism', authenticate, async (req, res, next) => {
+app.post('/api/ai/plagiarism', authenticate, rateLimit(20, 60 * 1000), async (req, res, next) => {
   try {
-    const fileData = decodeFileData(req.body.file);
-    const pdfText = fileData ? await extractUploadedText(fileData) : '';
-    const sourceText = [req.body.title, req.body.authors, req.body.adviser, req.body.category, req.body.schoolYear, req.body.abstract, req.body.keywords, pdfText].filter(Boolean).join(' ');
-    const report = await createPlagiarismReport(pool, sourceText);
+    let details = req.body;
+    let excludeId = null;
+    let fileData;
+    if (req.body.manuscriptId != null) {
+      if (!Number.isSafeInteger(Number(req.body.manuscriptId))) return res.status(400).json({ error: 'Invalid manuscript ID.' });
+      const found = await pool.query('SELECT id, title, abstract, keywords, category, status, submitted_by, reviewer_id AS "reviewerId", file_data AS "fileData" FROM manuscripts WHERE id = $1', [req.body.manuscriptId]);
+      details = found.rows[0];
+      if (!details || !canAccessManuscript(req.user, details)) return res.status(403).json({ error: 'Manuscript access denied.' });
+      excludeId = details.id;
+      fileData = details.fileData;
+    } else {
+      fileData = decodeFileData(req.body.file);
+      validatePdfUpload(fileData, req.body.file);
+    }
+    const extraction = fileData ? await extractPdfTextWithOcr(fileData, extractPdfText(fileData)) : { text: '', complete: false };
+    const pdfText = extraction.text;
+    const sourceText = pdfText || [details.title, details.abstract, details.keywords].filter(Boolean).join('\n');
+    const report = await createPlagiarismReport(pool, sourceText, { title: details.title, keywords: details.keywords }, excludeId, req.user, { source: pdfText ? 'manuscript_text' : 'metadata_only', complete: extraction.complete });
     res.json(report);
   } catch (error) { next(error); }
 });
@@ -919,14 +950,14 @@ app.get('/api/citations/recommend', authenticate, async (req, res) => {
   res.json({ ...external, style, internal });
 });
 
-app.post('/api/ai/precheck', authenticate, async (req, res) => {
+app.post('/api/ai/precheck', authenticate, rateLimit(20, 60 * 1000), async (req, res) => {
   const title = String(req.body.title || '').trim();
   const abstractText = String(req.body.abstract || '').trim();
   const keywords = String(req.body.keywords || '').trim();
   const sourceText = `${title} ${abstractText} ${keywords}`.toLowerCase();
   const tokens = new Set(sourceText.split(/[^a-z0-9]+/).filter((token) => token.length > 3));
   const result = await pool.query('SELECT id, title, abstract, keywords, category FROM manuscripts WHERE status IN (\'Approved\', \'Archived\')');
-  const related = result.rows.map((item) => {
+  const related = result.rows.filter(item => String(item.id) !== String(req.body.manuscriptId)).map((item) => {
     const other = new Set(`${item.title} ${item.abstract || ''} ${item.keywords || ''}`.toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 3));
     const overlap = [...tokens].filter((token) => other.has(token)).length;
     return { ...item, score: tokens.size ? Math.round((overlap / tokens.size) * 100) : 0 };
@@ -934,7 +965,8 @@ app.post('/api/ai/precheck', authenticate, async (req, res) => {
   const similarity = related.length ? Math.min(95, Math.max(...related.map((item) => item.score))) : 0;
   const originality = Math.max(5, 100 - similarity);
   const suggestedKeywords = [...tokens].slice(0, 8);
-  res.json({ originality, similarity, related: related.map(({ id, title: relatedTitle, category, score }) => ({ id, title: relatedTitle, category, score })), suggestions: suggestedKeywords.length, classification: req.body.category || 'Unclassified', citationSuggestions: suggestedKeywords.map((keyword) => `Search APA/MLA references for: ${keyword}`) });
+  const semanticClassification = await classifyManuscript({ title, abstract: abstractText, keywords });
+  res.json({ originality, similarity, related: related.map(({ id, title: relatedTitle, category, score }) => ({ id, title: relatedTitle, category, score })), suggestions: suggestedKeywords.length, classification: semanticClassification.category || 'Unclassified', semanticClassification, citationSuggestions: suggestedKeywords.map((keyword) => `Search APA/MLA references for: ${keyword}`) });
 });
 
 app.get('/api/analytics', authenticate, async (_req, res) => {
