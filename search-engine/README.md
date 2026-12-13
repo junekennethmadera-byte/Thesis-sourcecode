@@ -44,8 +44,11 @@ native installation. Keep that directory when installing on an offline server.
 - After switching providers, run `docker compose exec app npm run reindex:search`
   (or `npm.cmd run reindex:search` for native Node) to update existing records.
   This rebuilds derived search data, not manuscript files or workflow status.
-- Elasticsearch remains optional via `ELASTICSEARCH_URL`. Its lexical results
-  complement local similarity scoring. PostgreSQL search works without it.
+- Docker Compose starts a single-node Elasticsearch service for the proposed
+  search-engine stack. The app connects through `ELASTICSEARCH_URL` and stores
+  the `mabini-theses` index on the `edata-elasticsearch` volume. Its lexical
+  results complement local similarity scoring. PostgreSQL search remains a
+  resilience fallback if Elasticsearch is temporarily unavailable.
 - Autocomplete, category/year/status filters, pagination, and PDF/OCR extraction
   are retained. If embeddings are unavailable, ordinary search uses word counts
   and predefined synonyms unless `SEARCH_EMBEDDINGS_REQUIRED=true`.
