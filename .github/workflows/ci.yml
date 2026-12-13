@@ -26,6 +26,9 @@ jobs:
       - name: Run test suite
         run: npm test
 
+      - name: Create CI environment file
+        run: touch .env
+
       - name: Validate Docker Compose configuration
         env:
           POSTGRES_PASSWORD: ci-only-password
