@@ -10,6 +10,68 @@
 
 ## Prepare the project
 
+## Exact command flow after downloading to the school desktop
+
+Open PowerShell and run these commands in order:
+
+```powershell
+cd $env:USERPROFILE\Desktop
+git clone -b DEVELOP https://github.com/junekennethmadera-byte/Thesis-sourcecode.git
+cd .\Thesis-sourcecode
+git branch --show-current
+Copy-Item .env.example .env
+notepad .env
+```
+
+Enter the school server's secure values in `.env`, save, and close Notepad.
+Never upload `.env` to GitHub.
+
+Continue with:
+
+```powershell
+docker compose up -d --build
+docker compose ps
+```
+
+Wait until `db`, `elasticsearch`, and `backup` show healthy/running status.
+Then index existing thesis records:
+
+```powershell
+docker compose exec app npm run reindex:search
+```
+
+Verify the services from the server computer:
+
+```powershell
+Invoke-RestMethod http://localhost:8000/api/health/ready
+Invoke-RestMethod http://localhost:9200/mabini-theses/_count
+```
+
+From another computer on the same school router, open:
+
+```text
+http://SERVER-LAN-IP:8000
+```
+
+Example: `http://192.168.1.50:8000`
+
+For later restarts, use:
+
+```powershell
+cd $env:USERPROFILE\Desktop\Thesis-sourcecode
+docker compose up -d
+docker compose ps
+```
+
+To receive later code updates from GitHub:
+
+```powershell
+cd $env:USERPROFILE\Desktop\Thesis-sourcecode
+git pull origin DEVELOP
+docker compose up -d --build
+docker compose exec app npm run reindex:search
+```
+
 ```powershell
 git clone -b DEVELOP https://github.com/junekennethmadera-byte/Thesis-sourcecode.git
 cd Thesis-sourcecode
